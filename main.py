@@ -27,7 +27,7 @@ import math
 import numpy as np
 from tqdm import tqdm
 import yt_dlp
-import mediapipe as mp
+import mp_compat
 # import whisper (replaced by faster_whisper inside function)
 from google import genai
 from google.genai import types as genai_types
@@ -113,7 +113,7 @@ _yolo_device_ready = False
 # Use standard Face Detection (BlazeFace) for speed. Each worker thread gets
 # its own lightweight FaceDetection instance via _mp_local so CLIP_WORKERS
 # run face detection in full parallel with zero lock contention.
-mp_face_detection = mp.solutions.face_detection
+mp_face_detection = mp_compat
 face_detection = mp_face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.5)
 _DEFAULT_FACE_DETECTION = face_detection
 _mp_local = threading.local()
