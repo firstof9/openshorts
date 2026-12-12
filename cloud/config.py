@@ -5,6 +5,7 @@ Everything here is read lazily from environment variables so that importing the
 ``BILLING_ENABLED`` is truthy (see ``cloud.is_enabled``).
 """
 import os
+import math
 from functools import lru_cache
 
 
@@ -63,7 +64,36 @@ BILLING_ATTENTION_STATES = ("past_due", "unpaid", "incomplete", "paused")
 # past_due/unpaid/paused, so a second subscription would double-bill. It is NOT
 # collecting on 'incomplete' (payment abandoned at 3DS/confirm, expired by Stripe
 # within 24h), so blocking that would only stop the retry.
-CHECKOUT_BLOCKING_STATES = ("active", "trialing", "past_due", "unpaid", "paused")
+CHECKOUT_BLOCKING_STATES = ("active", "trialing", "past_due", "unpaid", "paused", "on_hold")
+
+# "Pause for a month" from the cancel flow (cloud/cancellation). Stripe keeps
+# the subscription 'active' and voids the invoice of the skipped month
+# (pause_collection), so our row derives its own state from the hold window
+# stored in the subscription's metadata: a period that STARTS inside
+# [hold_from, hold_until) is the skipped one. 'on_hold' grants no plan minutes
+# (the account falls back to the free plan) but keeps the library durable, and
+# is distinct from Stripe's own 'paused' (a trial that ended without a card).
+ON_HOLD = "on_hold"
+# hold_until = hold_from + HOLD_DAYS: shorter than any monthly period, so the
+# period after the skipped one starts past the window and is charged again.
+HOLD_DAYS = 27
+
+
+def subscription_status(sub_obj: dict, period_start) -> str:
+    """Our status for a Stripe subscription whose current period starts at
+    ``period_start`` (unix): Stripe's own, or ON_HOLD inside the hold window.
+
+    Lives here (not in billing.py) so the test runs without the stripe SDK.
+    """
+    status = sub_obj.get("status")
+    meta = sub_obj.get("metadata") or {}
+    try:
+        hold_from, hold_until = int(meta.get("hold_from") or 0), int(meta.get("hold_until") or 0)
+    except (TypeError, ValueError):
+        return status
+    if status == "active" and period_start and hold_from and hold_from <= int(period_start) < hold_until:
+        return ON_HOLD
+    return status
 
 def new_subscriber_label(status: str):
     """Admin-alert text for a brand-new subscription row, or None to stay silent.
@@ -140,8 +170,37 @@ def subtitle_minutes_for(filename: str) -> int:
     translated audio, which is real compute, so they keep the charge.
     """
     return SUBTITLE_MINUTES if str(filename).startswith("translated_") else 0
-HOOK_MINUTES = 1
 RENDER_MINUTES = 3
+
+# Editing a clip that already exists is free: AI edit and effects, the hook
+# overlay, recut/rerender and reframe. Metering them cost ~1% of all minutes
+# (prod, 24-sep to 24-oct-2026) and made the editor feel like a meter running,
+# when the minutes a user buys are meant to pay for the video they import.
+# What bounds the compute instead is EDITOR_ACTIONS_PER_HOUR per user (p99 of
+# the same month: 12 such actions in an hour, the busiest user 46).
+EDITOR_ACTION_MINUTES = 0
+EDITOR_ACTIONS_PER_HOUR = 60
+# Except the two that call Gemini with the clip (AI edit, AI effects): those
+# spend the managed Google key, so only this many a day per user are free and
+# each one after costs MANAGED_ANALYSIS_MINUTES again. Real use since 1-aug-2026:
+# p99 is 4 a day, the busiest user-day 8, so 5 covers 99.4% of user-days, while
+# the hourly cap alone would let one account run ~1,400 Gemini calls a day.
+AI_EDITS_FREE_PER_DAY = 5
+
+
+def billable_minutes(minutes: float) -> int:
+    """Whole minutes charged for ``minutes`` of source: rounded down, at least 1.
+
+    A 4.6-minute video costs 4, not 5, the way the per-minute clippers bill
+    (Opus Clip rounds partial minutes down too). Anything that must cover the
+    whole file (the download's safety cap) uses the duration rounded UP, not
+    this.
+    """
+    try:
+        m = float(minutes)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, int(math.floor(m + 1e-9)))
 
 # The thumbnail-studio upload kicks off a (possibly YouTube) download + a full
 # Whisper transcription in the background — expensive and proxy-bandwidth-heavy.
@@ -172,6 +231,51 @@ PLAN_JOB_LIMIT = {
     "starter": 2,
     "free": 1,
 }
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+# --- Usage limits ------------------------------------------------------------
+# Each one sits well above what real accounts do; they only bound a runaway
+# client or a script. All overridable by env.
+
+# Thumbnail Studio sources: the longest video it accepts, and how its
+# transcription is billed (one minute per this many source minutes, never less
+# than TRANSCRIBE_MINUTES, so a typical video keeps its flat price).
+THUMBNAIL_MAX_SOURCE_MINUTES = _env_int("THUMBNAIL_MAX_SOURCE_MINUTES", 180)
+THUMBNAIL_SOURCE_MINUTES_PER_CHARGED = _env_int("THUMBNAIL_SOURCE_MINUTES_PER_CHARGED", 10)
+# Title refinement and description calls (Gemini text) per user and hour, and
+# refinements per Thumbnail Studio session.
+THUMBNAIL_TEXT_CALLS_PER_HOUR = _env_int("THUMBNAIL_TEXT_CALLS_PER_HOUR", 60)
+THUMBNAIL_REFINES_PER_SESSION = _env_int("THUMBNAIL_REFINES_PER_SESSION", 40)
+THUMBNAIL_MESSAGE_MAX_CHARS = _env_int("THUMBNAIL_MESSAGE_MAX_CHARS", 2000)
+THUMBNAIL_TITLE_MAX_CHARS = _env_int("THUMBNAIL_TITLE_MAX_CHARS", 300)
+# Turns of the refinement chat sent back to the model (the oldest are dropped).
+THUMBNAIL_CONVERSATION_MAX_TURNS = _env_int("THUMBNAIL_CONVERSATION_MAX_TURNS", 20)
+# Transcript characters a description request sends (about 4 h of speech).
+DESCRIBE_TRANSCRIPT_MAX_CHARS = _env_int("DESCRIBE_TRANSCRIPT_MAX_CHARS", 200000)
+
+# Social posting through the managed Upload-Post account: posts per user and
+# hour (a scheduled week is one post per clip). Posting is part of the paid
+# plans; a free account gets this many posts in total to try it.
+SOCIAL_POSTS_PER_HOUR = _env_int("SOCIAL_POSTS_PER_HOUR", 60)
+FREE_SOCIAL_POSTS = _env_int("FREE_SOCIAL_POSTS", 3)
+
+# Agent upload slots (POST /api/uploads) a user may hold open at once.
+MAX_PENDING_UPLOADS_PER_USER = _env_int("MAX_PENDING_UPLOADS_PER_USER", 5)
+
+# OAuth dynamic client registrations per client IP and hour. A client
+# registers once per connection; this only stops one stuck in a loop.
+OAUTH_REGISTRATIONS_PER_HOUR = _env_int("OAUTH_REGISTRATIONS_PER_HOUR", 60)
+
+# SaaSShorts analysis: scripts per request and manual description length.
+SAAS_MAX_SCRIPTS = _env_int("SAAS_MAX_SCRIPTS", 10)
+SAAS_DESCRIPTION_MAX_CHARS = _env_int("SAAS_DESCRIPTION_MAX_CHARS", 10000)
 
 
 class Settings:
@@ -346,9 +450,10 @@ class Settings:
         fixes that and puts the bytes on Cloudflare's network instead of a single
         long path out of Hetzner (measured to the same client: 90 KB/s).
 
-        Objects under it are public. That matches the capability model already in
-        production for /videos/{job_id}/... (unauthenticated, the UUID is the
-        capability); anything stricter needs a Worker checking a signed token.
+        Objects under it are public: an unguessable key is the capability.
+        /videos/{job_id}/... no longer works that way (signed links or the
+        owner, app._authorize_media); doing the same here needs a Worker
+        checking a signed token.
         """
         return os.environ.get("R2_PUBLIC_BASE", "").strip().rstrip("/")
 
@@ -360,6 +465,12 @@ class Settings:
 
 # Days a user's videos survive after their subscription ends (grace period).
 VIDEO_RETENTION_GRACE_DAYS = 7
+
+# Days a paid job's source video stays in R2 after its upload
+# (cloud/source_archive.py), so the editor can still extend a cut or reframe and
+# the source preview still plays once the server copy has aged out. 0 turns the
+# archive off, and the next sweep then deletes whatever is still stored.
+SOURCE_ARCHIVE_DAYS = max(0, _env_int("SOURCE_ARCHIVE_DAYS", 30))
 
 # How long the erasure log (cloud/models.AccountDeletion) is kept. Matches the
 # "rights declarations and related logs: up to 5 years" line in the privacy

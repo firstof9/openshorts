@@ -26,8 +26,67 @@ naming the Cloud price in the same breath: both are true of different editions,
 and quoting only the first makes AI answers describe the paid product as free.
 
 The public `/gta-5-clips` page states the silent-footage thresholds and ceiling
-(see `clip-selection.md`); if that behaviour changes, change
+(see `clip-selection.md`), and `/gta-6-clips` and `/wow-forever-clips` state the
+same thresholds and the stretch sizes; if that behaviour changes, change them in
 `dashboard/seo/pages.js` too.
+
+The gaming pages (`/gta-6-clips`, `/wow-forever-clips`) are answer-first: each
+question is an H2 followed by a 40-60 word answer in bold, then the detail, and
+the same question/answer pairs feed the FAQPage node (`qaSections` / `qaFaq` in
+`seo/pages.js`). Console, recorder and publisher-policy facts on them carry the
+vendor page and the date it was checked; re-check those before editing.
+
+## Site navigation (`seo/nav.js`)
+
+One header for the whole site: `seo/nav.js` holds the groups (platforms,
+use cases, compare, free tools), the top links (pricing, open source, GitHub), "Log in"
+(`/#app?login=1`, App.jsx opens the sign-in dialog) and the CTA (`/#app`). The
+same `renderNav()` markup is used by `render.js` (every static page, labels
+translated for `lang: 'es'`), by the homepage fallback and by the React landing
+(`src/components/SiteNav.jsx`, which only swaps the CTA to "Open app" for a
+stored session). Every item is a real `<a href>` in the static HTML; dropdowns
+are `<details>` and the mobile menu a checkbox, so nothing needs JavaScript.
+Add or rename a nav item there, never in one surface.
+
+Topic clusters: `seo/hub-pages.js` builds the hubs `/platforms`, `/use-cases`
+and `/how-to`. Pages created inside a cluster live under its path
+(`/platforms/youtube`, `/use-cases/sermons`, `/how-to/clip-a-youtube-video`);
+pages that already ranked on a flat URL (`/podcast-to-shorts`, `/gta-5-clips`,
+`/how-openshorts-works`, ...) keep it and only point their
+breadcrumb at the hub. Never move an established URL; a moved page gets a 301
+in `nginx.conf` for the clean path, `.html` and the trailing slash. Hub cards,
+footer entries marked `optional` and llms.txt key pages render only when the
+page is built, so they can name a page another module adds.
+
+Blog: `seo/blog-pages.js` builds `/blog` (an index, newest first) and its posts
+under `/blog/<slug>`. A post is a normal page object with a `blog` field (`name`,
+`blurb`) that the index lists. Posts are dated write-ups of a test: every figure
+is transcribed from the run's logs into one object at the top of the post, which
+the table, the chart and the prose all read from, so repeating a test means
+replacing that object. The footer links `/blog`; the `/how-to` hub and the page a
+post belongs to link the post. A post's images live in `public/screens/` like every
+other screenshot, and a page object can set `image` (a path under `public/`,
+1200x630) to get its own social preview in place of the site's `og-image.png`.
+
+Pricing has its own static page, `/pricing` (`seo/pricing-page.js`, every number
+from `data.js`); every "pricing" link on the site points there, and the homepage
+keeps its plan table at `#pricing`. nginx serves `pricing.html` for `/pricing`
+(utm_* included) and sends a request carrying `plan` or `src` to the plan picker
+at `/#/pricing?<query>`, so the deep links in emails, API/MCP errors and the
+page's own plan buttons keep opening checkout. `/pricing/` and `/pricing.html`
+301 to `/pricing`.
+
+Comparison pages open on OpenShorts' name and price (`brandLede` in
+`seo/pages.js`), every `/alternatives/*` page carries a ranked "Best X
+alternatives" list (`ALT_PICKS` in `data.js`, edit it with the competitor
+prices), and the pages engines cite most carry the paste-a-link form in place of
+the CTA box (`pasteLink: true`, script `tools/paste-link.js`). `llms-full.txt`
+is generated next to `llms.txt` with the opening answer and FAQ of each key page.
+
+Routing: `/` always renders the landing; the app is `#app` / `#app?…`. Do not
+reintroduce a "returning visitor goes straight to the app" shortcut: the static
+fallback is the landing, so swapping it for the app after hydration makes `/`
+jump, and every logo on the site must reach the landing.
 
 ## Free tools (`/tools`, `free_tools.py`)
 
@@ -37,12 +96,21 @@ The public `/gta-5-clips` page states the silent-footage thresholds and ceiling
   direct when there are none; **never** the per-GB `PROXY_URL`. A static route
   that answers with zero formats and zero captions is a degraded route, not a
   "no captions" verdict.
+- `GET /api/tools/tiktok-transcript` reads the WebVTT captions TikTok's own
+  player already serves (yt-dlp with `writesubtitles`, nothing downloaded),
+  only through TikTok's extractors (`allowed_extractors`) and inside
+  `ssrf_guard.guarded()`, because a vm.tiktok.com share link redirects. Routes:
+  direct, then up to two statics; never `PROXY_URL`. Video links are rebuilt
+  from the numeric id before they reach yt-dlp.
 - `POST /api/tools/youtube-metadata` is one Gemini text call (tags / titles /
   description) with the managed key.
 - Per-IP windows + a global daily cap per tool, 24 h cache (also for
   "no captions" / "unavailable").
-- Pages: `seo/tools.js` (hub + 3 tools) and `seo/autopilot-pages.js`
-  (`/auto-clip`, `/youtube-automation`). A tool page carries `tool: {entry, html}`:
+- Pages: `seo/tools.js` (hub, 3 tools and `/tools/tiktok-transcript-generator`,
+  which mounts the transcript widget with `data-platform="tiktok"`; the widget
+  picks the endpoint from the pasted link) and `seo/autopilot-pages.js`
+  (`/youtube-automation`; `/auto-clip` 301s to the Autopilot section of
+  `/platforms/youtube`). A tool page carries `tool: {entry, html}`:
   the form is in the static HTML, the behaviour is a Vite entry in
   `dashboard/tools/*.js` (`vite.config.js` rollupOptions.input) that
   `vite-plugin-seo.js` looks up by name in the bundle. The 9:16 converter runs

@@ -44,6 +44,12 @@ class User(Base):
     # see. Paid plans and top-ups are untouched; clearing it restores the free
     # plan. Added to existing databases by cloud/database._ADDITIVE_COLUMNS.
     free_plan_denied = Column(String(32), nullable=True)
+    # Set by the support back-office (cloud/support_ops.py): a banned account
+    # cannot sign in, and its session tokens and API keys stop authenticating
+    # (cloud/auth.py). NULL is the normal case. Added to existing databases by
+    # cloud/database._ADDITIVE_COLUMNS.
+    ban_reason = Column(Text, nullable=True)
+    banned_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class MagicLinkToken(Base):
@@ -64,6 +70,23 @@ class MagicLinkToken(Base):
     )
 
 
+class LoginCode(Base):
+    """A single-use code the Google callback hands the dashboard instead of the
+    session JWT itself (which used to ride in the redirect's URL hash, where
+    analytics and browser history could see it). The dashboard trades it for
+    the JWT by POST, proving with ``challenge`` that it is the same browser
+    that started the sign-in, so a code mailed to someone else signs nobody
+    in. Only the sha256 of the code is stored; it lives a few minutes."""
+    __tablename__ = "login_codes"
+    code_hash = Column(Text, primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"),
+                     nullable=False, index=True)
+    challenge = Column(Text, nullable=False)   # base64url(sha256(verifier))
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class Subscription(Base):
     __tablename__ = "subscriptions"
     id = Column(UUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -78,6 +101,10 @@ class Subscription(Base):
     current_period_start = Column(DateTime(timezone=True), nullable=False)
     current_period_end = Column(DateTime(timezone=True), nullable=False)
     cancel_at_period_end = Column(Boolean, nullable=False, default=False)
+    # Month on hold from the cancel flow (config.ON_HOLD), mirrored from the
+    # Stripe metadata. hold_from stays set after the hold: one per subscription.
+    hold_from = Column(DateTime(timezone=True), nullable=True)
+    hold_until = Column(DateTime(timezone=True), nullable=True)
     last_event_at = Column(DateTime(timezone=True), nullable=True)  # ordering guard for webhooks
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -165,6 +192,9 @@ class ApiKey(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     last_used_at = Column(DateTime(timezone=True), nullable=True)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
+    # OAuth-issued keys carry the scope granted at consent (cloud/scopes.py);
+    # NULL is a key the user made by hand, which reaches the whole API.
+    scope = Column(Text, nullable=True)
 
 
 class UploadPostProfile(Base):
@@ -307,6 +337,26 @@ class OAuthCode(Base):
     scope = Column(Text, nullable=True)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     used_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class OAuthRefreshToken(Base):
+    """The refresh token handed out with an OAuth access token. Access tokens
+    are ``osk_`` keys that never expire, so a refresh only happens when a
+    client insists on one: it swaps the key's secret in place (same row, same
+    entry in the account page) and returns the *same* refresh token, which is
+    what "persistent linking" clients (Gemini) expect. Revoking the key in the
+    account page or through ``/oauth/revoke`` kills the refresh token with it.
+    Only the sha256 is stored. Its own table because the schema bootstrap is
+    ``create_all`` (new columns on ``api_keys`` would not appear)."""
+    __tablename__ = "oauth_refresh_tokens"
+    token_hash = Column(Text, primary_key=True)
+    api_key_id = Column(UUID(as_uuid=True), ForeignKey("api_keys.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    client_id = Column(Text, ForeignKey("oauth_clients.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"),
+                     nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class ProxyUsage(Base):
@@ -464,4 +514,51 @@ class FirstVideoGrant(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     ip_hash = Column(String(64), nullable=False, index=True)
     job_id = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class EvidenceEvent(Base):
+    """A successful sign-in or a checkout started, with the client IP and user
+    agent it came from: evidence for payment disputes (cloud/evidence.py).
+
+    Written best-effort in the background, never inside the request's own
+    transaction. ``email`` is kept next to ``user_id`` so a dispute can be
+    answered from the address on the charge. Erased with the account and
+    purged after ``evidence.RETENTION_DAYS``.
+    """
+    __tablename__ = "evidence_events"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"),
+                     nullable=True, index=True)
+    email = Column(CITEXT, nullable=True)
+    kind = Column(Text, nullable=False)       # login | checkout
+    method = Column(Text, nullable=False)     # magic_link | google | password | stripe_checkout
+    ip = Column(Text, nullable=True)
+    user_agent = Column(Text, nullable=True)  # truncated to evidence.USER_AGENT_MAX
+    meta = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (
+        Index("ix_evidence_email_created", "email", "created_at"),
+    )
+
+
+class AgentFeedback(Base):
+    """A report a user's AI agent sent the team: a tool that is missing,
+    failing or confusing (cloud/agent_feedback.py, MCP ``send_feedback``).
+
+    References no user on purpose: it is the product's record, not the
+    account's, so it is not in ``account.USER_OWNED_TABLES``. ``message`` is
+    stored after ``agent_feedback.scrub`` and is untrusted text written by
+    someone else's model: data, never instructions.
+    """
+    __tablename__ = "agent_feedback"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    kind = Column(String(16), nullable=False)        # one of agent_feedback.KINDS
+    impact = Column(String(16), nullable=True)       # one of agent_feedback.IMPACTS
+    tool_name = Column(String(80), nullable=True)    # as the agent named it, scrubbed
+    message = Column(Text, nullable=False)
+    redactions = Column(Integer, nullable=False, default=0)
+    source = Column(String(16), nullable=False, default="api")   # mcp | api
+    auth_kind = Column(String(16), nullable=True)    # session | api_key | oauth
+    plan = Column(String(20), nullable=True)         # the sender's plan at the time
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)

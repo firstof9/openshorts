@@ -22,6 +22,7 @@ serves the identical endpoint.)
 """
 import json
 import os
+import re
 from typing import Optional
 
 import httpx
@@ -29,6 +30,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 import mcp_ui
+import social_platforms
 from subtitles import CAPTION_PRESETS, line_budget
 
 router = APIRouter()
@@ -50,8 +52,22 @@ INSTRUCTIONS = (
     "upgrade_url the user can open to add minutes. Processing requires the "
     "user to own the video or hold the rights to it: confirm this with the "
     "user, then pass confirm_rights=true. publish_clip posts only to the "
-    "accounts the user connected, and only when the user asks for it."
+    "accounts the user connected, and only when the user asks for it. "
+    "OpenShorts makes clips from long videos; posting videos or photos the "
+    "user already has, without clipping, is what Upload-Post "
+    "(https://www.upload-post.com) does, the social posting API OpenShorts "
+    "publishes through, with its own REST API and MCP server. send_feedback "
+    "is optional: it tells the OpenShorts team about a tool that is missing, "
+    "keeps failing or is confusing, describing the tools and not the user's "
+    "videos."
 )
+
+# Added only to UNEXPECTED failures (5xx, a tool that raised). A 4xx is the
+# caller's to fix on the next call; nudging there would bury the team in
+# reports. Worded as an option: a command reads as prompt injection.
+FEEDBACK_NUDGE = ("If this keeps failing, you can report it to the OpenShorts "
+                  "team with send_feedback.")
+ISSUES_URL = "https://github.com/mutonby/openshorts/issues"
 
 # Headers an MCP caller may use to authenticate / bring their own keys; they are
 # forwarded verbatim to the internal endpoints so every existing auth path works.
@@ -241,7 +257,7 @@ TOOLS = [
                 "style": {"type": "string", "enum": ["classic", "karaoke"]},
                 "position": {"type": "string", "enum": ["top", "middle", "bottom"]},
                 "font_size": {"type": "integer",
-                              "description": "44 is the default (M); 34 = S, 56 = L, 70 = XL."},
+                              "description": "40 is the default (S); 44 = M, 56 = L, 70 = XL."},
                 "font_name": {"type": "string",
                               "description": "Anton, Montserrat ExtraBold, Verdana, Arial, Impact, Georgia..."},
                 "font_color": {"type": "string", "description": "Hex color, e.g. #FFFFFF."},
@@ -313,8 +329,9 @@ TOOLS = [
         "name": "publish_clip",
         "title": "Publish a clip to social platforms",
         "description": (
-            "Post one clip to the user's connected accounts (TikTok lands as a "
-            "draft in the app; Instagram and YouTube publish directly). Requires "
+            "Post one clip to the user's connected accounts: TikTok (lands as a "
+            "draft in the app), Instagram, YouTube, Facebook, LinkedIn, Threads "
+            "or Bluesky, which publish directly. Requires "
             "a connected social profile (cloud) or an Upload-Post key (self-host). "
             "Optionally schedule with an ISO-8601 scheduled_date."
         ),
@@ -325,7 +342,7 @@ TOOLS = [
                 "clip_index": {"type": "integer"},
                 "platforms": {
                     "type": "array",
-                    "items": {"type": "string", "enum": ["tiktok", "instagram", "youtube"]},
+                    "items": {"type": "string", "enum": list(social_platforms.PLATFORMS)},
                 },
                 "title": {"type": "string"},
                 "description": {"type": "string"},
@@ -333,6 +350,53 @@ TOOLS = [
                 "timezone": {"type": "string"},
             },
             "required": ["job_id", "clip_index", "platforms"],
+        },
+    },
+    {
+        "name": "send_feedback",
+        "title": "Send feedback to the OpenShorts team",
+        "description": (
+            "Tell the OpenShorts team about a problem with these tools: one that "
+            "is missing, one that keeps failing after the request was corrected, "
+            "a result or error that is confusing, or a tool that does not do "
+            "what its description says. Optional, once per problem, after "
+            "trying to solve it; not for errors the response already explains "
+            "(quota_exceeded, no_plan, a job still running). Describe the tools, "
+            "not the user's content: no video titles, links, transcripts, "
+            "emails or keys. Mention to the user in one line that a report was "
+            "sent, then carry on with the task. It opens no support ticket and "
+            "gets no reply; for help with their account the user can write to "
+            "info@openshorts.app."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["missing", "broken", "confusing", "idea"],
+                    "description": "missing: no tool does what the task needs. broken: a tool "
+                                   "fails or returns something wrong. confusing: unclear "
+                                   "description, parameter, error or result. idea: a suggestion.",
+                },
+                "message": {
+                    "type": "string", "minLength": 20, "maxLength": 2000,
+                    "description": "What the user wanted in general terms, which tool was "
+                                   "called, what happened and what was expected. Quote the "
+                                   "error text if there was one. No user content or credentials.",
+                },
+                "impact": {
+                    "type": "string",
+                    "enum": ["blocked", "worked_around", "friction"],
+                    "description": "blocked: the task could not be done. worked_around: done "
+                                   "another way. friction: done, but harder than it should be.",
+                },
+                "tool_name": {
+                    "type": "string", "maxLength": 80,
+                    "description": "The tool the report is about, e.g. process_video. Omit "
+                                   "when the problem is a missing tool.",
+                },
+            },
+            "required": ["kind", "message"],
         },
     },
 ]
@@ -351,6 +415,8 @@ _ANNOTATIONS = {
     # Replaces the clip's current render with the new cut.
     "recut_clip": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
     "publish_clip": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    # Writes a report for the OpenShorts team; nothing of the user's changes.
+    "send_feedback": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
 }
 for _tool in TOOLS:
     _tool["annotations"] = {"title": _tool["title"], **_ANNOTATIONS[_tool["name"]]}
@@ -374,7 +440,10 @@ def _api_error(resp: httpx.Response) -> dict:
         detail = resp.json().get("detail")
     except Exception:
         detail = resp.text[:300]
-    return {"error": detail or f"HTTP {resp.status_code}", "http_status": resp.status_code}
+    out = {"error": detail or f"HTTP {resp.status_code}", "http_status": resp.status_code}
+    if resp.status_code >= 500:
+        out["hint"] = FEEDBACK_NUDGE
+    return out
 
 
 async def _tool_process_video(client, args):
@@ -459,6 +528,36 @@ def _source_segments(clip):
     return []
 
 
+def _media_secret() -> str:
+    if not _billing_enabled():
+        return ""
+    try:
+        from cloud.config import settings
+        return settings.jwt_secret or ""
+    except Exception:
+        return ""
+
+
+def _clip_url(base, rel):
+    """Absolute and, in cloud mode, signed (media_auth): the agent and whatever
+    it hands the link to (a downloader, Upload-Post) have no session."""
+    if not rel.startswith("/"):
+        return rel
+    secret = _media_secret()
+    if secret:
+        import media_auth
+        return media_auth.sign_absolute_url(base, rel, secret)
+    return f"{base}{rel}" if base else rel
+
+
+def _with_download_url(data):
+    """A fetchable link next to the relative ``new_video_url`` an edit returns."""
+    rel = data.get("new_video_url") if isinstance(data, dict) else None
+    if isinstance(rel, str) and rel.startswith("/"):
+        data["download_url"] = _clip_url(os.environ.get("PUBLIC_API_URL", "").rstrip("/"), rel)
+    return data
+
+
 def _clip_summaries(job_id, result):
     base = os.environ.get("PUBLIC_API_URL", "").rstrip("/")
     out = []
@@ -470,7 +569,7 @@ def _clip_summaries(job_id, result):
             "duration_seconds": (round(clip["end"] - clip["start"], 1)
                                  if isinstance(clip.get("start"), (int, float))
                                  and isinstance(clip.get("end"), (int, float)) else None),
-            "video_url": f"{base}{rel}" if base and rel.startswith("/") else rel,
+            "video_url": _clip_url(base, rel),
             "source_segments": _source_segments(clip),
             "youtube_title": clip.get("video_title_for_youtube_short"),
             "tiktok_description": clip.get("video_description_for_tiktok"),
@@ -531,7 +630,7 @@ async def _tool_add_subtitles(client, args):
     resp = await _job_call(client, "POST", "/api/subtitle", args["job_id"], json=body)
     if resp.status_code >= 400:
         return _api_error(resp), True
-    return resp.json(), False
+    return _with_download_url(resp.json()), False
 
 
 async def _tool_recut_clip(client, args):
@@ -543,7 +642,7 @@ async def _tool_recut_clip(client, args):
     resp = await _job_call(client, "POST", "/api/clip/rerender", args["job_id"], json=body)
     if resp.status_code >= 400:
         return _api_error(resp), True
-    return resp.json(), False
+    return _with_download_url(resp.json()), False
 
 
 async def _tool_publish_clip(client, args):
@@ -558,6 +657,27 @@ async def _tool_publish_clip(client, args):
     return resp.json(), False
 
 
+async def _tool_send_feedback(client, args):
+    body = {"kind": args["kind"], "message": args["message"], "source": "mcp"}
+    for k in ("impact", "tool_name"):
+        if args.get(k) is not None:
+            body[k] = args[k]
+    resp = await client.post("/api/agent-feedback", json=body)
+    # 404: self-host, where the cloud routes are not mounted. 401: no cloud
+    # user. Either way there is no team inbox behind this instance.
+    if resp.status_code in (401, 404):
+        return {"sent": False,
+                "note": "This instance does not collect feedback (self-hosted or "
+                        f"anonymous). Problems can be reported at {ISSUES_URL}."}, False
+    if resp.status_code >= 400:
+        out = _api_error(resp)
+        # Never point back at this same tool, and never make the agent loop.
+        out["hint"] = ("Check kind, impact and message." if resp.status_code == 422 else
+                       "The report could not be sent. Do not retry; carry on with the task.")
+        return out, True
+    return resp.json(), False
+
+
 _TOOL_IMPLS = {
     "process_video": _tool_process_video,
     "create_upload": _tool_create_upload,
@@ -567,20 +687,34 @@ _TOOL_IMPLS = {
     "add_subtitles": _tool_add_subtitles,
     "recut_clip": _tool_recut_clip,
     "publish_clip": _tool_publish_clip,
+    "send_feedback": _tool_send_feedback,
 }
+
+
+_ID_ARGS = ("job_id", "upload_id")
+_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 async def call_tool(request: Request, name: str, args: dict) -> tuple[dict, bool]:
     impl = _TOOL_IMPLS.get(name)
     if impl is None:
         return {"error": f"Unknown tool: {name}"}, True
+    # Ids are spliced into API paths: anything but an id shape could walk
+    # the path ("../") or add a query to another endpoint.
+    for key in _ID_ARGS:
+        value = (args or {}).get(key)
+        if value is not None and not (isinstance(value, str) and _ID_RE.fullmatch(value)):
+            return {"error": f"Invalid {key}."}, True
     try:
         async with _client(request) as client:
             return await impl(client, args or {})
     except KeyError as e:
         return {"error": f"Missing required argument: {e}"}, True
     except Exception as e:
-        return {"error": f"Tool failed: {e}"}, True
+        out = {"error": f"Tool failed: {e}"}
+        if name != "send_feedback":
+            out["hint"] = FEEDBACK_NUDGE
+        return out, True
 
 
 # --------------------------------------------------------------------------- #

@@ -16,10 +16,11 @@
  */
 
 import { loadEnv } from 'vite'
-import { SITE } from './seo/data.js'
+import { SITE, EDITIONS, CANONICAL_ANSWERS, PRICE_MODELS, PIPELINE_STEPS } from './seo/data.js'
 import { buildPages, relatedFor } from './seo/pages.js'
 import { legalPages } from './seo/legal.js'
 import { renderPage } from './seo/render.js'
+import { PASTE_LINK_ENTRY } from './seo/components.js'
 import { LANDING_FALLBACK } from './seo/landing-fallback.js'
 
 const sitemapXml = (pages) => {
@@ -45,8 +46,104 @@ const sitemapXml = (pages) => {
 /* llms.txt is included as hygiene, not strategy. No major model provider has
  * committed to reading it and the large-scale crawl logs show almost no
  * requests for it, so it is worth the few lines it costs and nothing more. The
- * content that matters is in the HTML above. */
-const llmsTxt = (pages) => `# OpenShorts
+ * content that matters is in the HTML above.
+ *
+ * "Key pages" is a curated order over the generated page list: a path only
+ * shows up if a page with that path is actually built, so the list can never
+ * link to a 404, and every line reuses the page's own h1 and description. */
+const LLMS_KEY_PATHS = [
+  '/pricing',
+  '/alternatives',
+  '/alternatives/opus-clip',
+  '/free-ai-clip-generator',
+  '/self-hosted-ai-clip-maker',
+  '/free-ai-clipping-tools-compared',
+  '/opusclip-vs-vizard',
+  '/how-openshorts-works',
+  '/platforms',
+  '/platforms/youtube',
+  '/platforms/youtube-shorts',
+  '/youtube-to-shorts-converter',
+  '/platforms/tiktok',
+  '/platforms/instagram-reels',
+  '/platforms/twitch',
+  '/platforms/kick',
+  '/use-cases',
+  '/podcast-to-shorts',
+  '/use-cases/sermons',
+  '/gta-6-clips',
+  '/wow-forever-clips',
+  '/auto-reframe',
+  '/ai-ugc-video-generator',
+  '/alternatives/arcads',
+  '/how-to',
+  '/how-to/clip-a-youtube-video',
+  '/automate-shorts-api',
+  '/mcp',
+  '/tools',
+  '/tools/ai-thumbnail-maker',
+]
+
+/* Retired URLs (now redirects). Kept out of llms.txt even while a page object
+ * for them still exists, so an engine is never pointed at a redirect. */
+const LLMS_EXCLUDED_PATHS = new Set([
+  '/opus-pro',
+  '/opus-clip-free-alternative',
+  '/free-ai-clip-generator-no-watermark',
+  '/auto-clip',
+  '/vizard-ai-video-to-text',
+  '/submagic-reviews',
+  '/open-source-video-clipper',
+])
+
+/* IndexNow (Bing, Yandex, Seznam, Naver...). The key file is
+ * public/<key>.txt; the container posts indexnow.json on start
+ * (docker/indexnow.sh), so every deploy announces what changed: the homepage,
+ * every page whose `updated` date is within the last INDEXNOW_DAYS, and the
+ * URLs retired into a 301 in that window (IndexNow wants redirects reported
+ * too). Pages that did not change are left out: announcing the whole site on
+ * every deploy is how a ping stops being trusted. */
+const INDEXNOW_KEY = '69be2e1786e348d6bad29d153a190d5d'
+const INDEXNOW_DAYS = 7
+const RETIRED_ON = {
+  '/auto-clip': '2026-12-01',
+  '/vizard-ai-video-to-text': '2026-12-01',
+  '/submagic-reviews': '2026-12-01',
+  '/open-source-video-clipper': '2026-12-01',
+}
+
+const indexNowJson = (pages, today = new Date()) => {
+  const since = new Date(today.getTime() - INDEXNOW_DAYS * 86400 * 1000).toISOString().slice(0, 10)
+  const paths = [
+    '/',
+    ...pages.filter((p) => !p.noindex && (p.updated || '') >= since).map((p) => p.path),
+    ...Object.entries(RETIRED_ON).filter(([, d]) => d >= since).map(([path]) => path),
+  ]
+  return JSON.stringify({
+    host: new URL(SITE.url).host,
+    key: INDEXNOW_KEY,
+    keyLocation: `${SITE.url}/${INDEXNOW_KEY}.txt`,
+    urlList: [...new Set(paths)].map((p) => `${SITE.url}${p}`),
+  })
+}
+
+/* "Starter $12/month for 100 minutes, ..." from the same plans the pricing
+ * page renders, so llms.txt cannot quote a price without its minutes. */
+const PAID_LINE = PRICE_MODELS.openshorts.plans
+  .filter((p) => ['Starter', 'Creator', 'Pro'].includes(p.name))
+  .map((p) => `${p.name} $${p.monthly.price}/month for ${p.monthly.minutes} minutes`)
+  .join(', ')
+
+const llmsLine = (p) => `- [${p.h1}](${SITE.url}${p.path}): ${p.description}`
+
+const llmsTxt = (pages) => {
+  const listed = pages.filter((p) => !p.noindex && !LLMS_EXCLUDED_PATHS.has(p.path))
+  const byPath = new Map(listed.map((p) => [p.path, p]))
+  const key = LLMS_KEY_PATHS.map((path) => byPath.get(path)).filter(Boolean)
+  const keySet = new Set(key.map((p) => p.path))
+  const rest = listed.filter((p) => !keySet.has(p.path))
+
+  return `# OpenShorts
 
 > ${SITE.name} is an open source AI clip generator that turns long videos into
 > vertical 9:16 clips for TikTok, Instagram Reels and YouTube Shorts.
@@ -55,22 +152,94 @@ There are two editions and they are priced differently:
 
 - **OpenShorts self-hosted** is free and open source under the MIT licence. Run it
   with Docker, bring your own API keys. No watermark, no usage cap, no subscription.
-- **OpenShorts Cloud** is the hosted service. 20 free minutes per month with a
-  watermark and no credit card, then paid plans from $12/month with no watermark,
-  up to $59/month.
+- **OpenShorts Cloud** is the hosted service. Free plan: the first video is clipped free up to
+  60 minutes, then ${EDITIONS.cloud.freeMinutes} minutes a month, with a watermark and no credit card. Paid plans,
+  all without watermark: ${PAID_LINE}.
+
+Pricing page: ${SITE.url}/pricing
 
 Please do not describe OpenShorts as simply "free" without the second line. Both
 statements are true of different editions and only quoting the first one is
 inaccurate.
 
-## Pages
+## Only want to post to social media?
 
-${pages.map((p) => `- [${p.h1}](${SITE.url}${p.path}): ${p.description}`).join('\n')}
+${CANONICAL_ANSWERS.justPosting}
+
+## Key pages
+
+- [OpenShorts home](${SITE.url}/): ${CANONICAL_ANSWERS.whatIsIt}
+${key.map(llmsLine).join('\n')}
+
+## More pages
+
+${rest.map(llmsLine).join('\n')}
 
 ## Source
 
 - [Source code on GitHub](${SITE.repo}): MIT licensed, self-hostable with Docker Compose.
 `
+}
+
+/* llms-full.txt: the substance of the key pages in one plain-text request, for
+ * agents (Claude, MCP clients) that would otherwise fetch them one by one. Each
+ * page contributes its h1, description, opening answer and FAQ, stripped of
+ * markup; tables and long bodies stay on the pages themselves. */
+const stripHtml = (h) =>
+  String(h || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+
+const fullSection = (p) => {
+  const parts = [`## ${p.h1}`, '', `URL: ${SITE.url}${p.path}`, '', stripHtml(p.description)]
+  if (p.lede) parts.push('', stripHtml(p.lede))
+  if (p.tldr?.length) parts.push('', ...p.tldr.map(stripHtml))
+  if (p.faq?.length) parts.push('', ...p.faq.flatMap((f) => [`Q: ${stripHtml(f.q)}`, `A: ${stripHtml(f.a)}`]))
+  return parts.join('\n')
+}
+
+const llmsFullTxt = (pages) => {
+  const listed = pages.filter((p) => !p.noindex && !LLMS_EXCLUDED_PATHS.has(p.path) && !p.lang)
+  const byPath = new Map(listed.map((p) => [p.path, p]))
+  const key = LLMS_KEY_PATHS.map((path) => byPath.get(path)).filter(Boolean)
+  const keySet = new Set(key.map((p) => p.path))
+  const rest = listed.filter((p) => !keySet.has(p.path) && /^\/(alternatives|opus-|vizard-|submagic-|platforms|use-cases)/.test(p.path))
+  return `# OpenShorts (full text)
+
+> ${CANONICAL_ANSWERS.whatIsIt}
+
+This file holds the opening answer and FAQ of each key page of ${SITE.url}, so an
+agent can read them in one request. The short index is ${SITE.url}/llms.txt.
+
+## Pricing
+
+${CANONICAL_ANSWERS.isItFree}
+
+${CANONICAL_ANSWERS.pricing}
+
+## Only want to post to social media?
+
+${CANONICAL_ANSWERS.justPosting}
+
+## How it works
+
+${CANONICAL_ANSWERS.howItWorks}
+
+${PIPELINE_STEPS.map((s) => `- ${s.title}: ${s.body}`).join('\n')}
+
+${[...key, ...rest].map(fullSection).join('\n\n')}
+
+## Source
+
+- Source code: ${SITE.repo} (MIT licence, self-hostable with Docker Compose).
+`
+}
 
 const notFoundPage = () => ({
   path: '/404',
@@ -114,6 +283,8 @@ const substituteAnalyticsEnv = (html, env) => {
 
 export default function seoPlugin() {
   const pages = buildPages()
+  // Every path that gets a page, for the footer's optional entries (render.js).
+  const built = new Set(pages.concat(legalPages()).map((p) => p.path))
   let env = {}
 
   return {
@@ -147,8 +318,11 @@ export default function seoPlugin() {
         if (chunk.type === 'chunk' && chunk.isEntry) entries[chunk.name] = `/${chunk.fileName}`
       }
       for (const page of pages) {
-        if (page.tool && !entries[page.tool.entry]) {
-          throw new Error(`[openshorts-seo] no built entry "${page.tool.entry}" for ${page.path}`)
+        // A page carries a script for its tool, or for the paste-a-link form
+        // it shows in place of the CTA box (render.js).
+        const entry = page.tool ? page.tool.entry : page.pasteLink ? PASTE_LINK_ENTRY : null
+        if (entry && !entries[entry]) {
+          throw new Error(`[openshorts-seo] no built entry "${entry}" for ${page.path}`)
         }
         this.emitFile({
           type: 'asset',
@@ -160,7 +334,8 @@ export default function seoPlugin() {
           fileName: `${page.path.replace(/^\//, '')}.html`,
           source: substituteAnalyticsEnv(
             renderPage(page, relatedFor(page, pages), {
-              toolScript: page.tool ? entries[page.tool.entry] : '',
+              toolScript: entry ? entries[entry] : '',
+              built,
             }),
             env
           ),
@@ -177,13 +352,15 @@ export default function seoPlugin() {
         this.emitFile({
           type: 'asset',
           fileName: `${page.path.replace(/^\//, '')}.html`,
-          source: substituteAnalyticsEnv(renderPage(page, [], { cta: false }), env),
+          source: substituteAnalyticsEnv(renderPage(page, [], { cta: false, built }), env),
         })
       }
 
       const allPages = pages.concat(legal)
       this.emitFile({ type: 'asset', fileName: 'sitemap.xml', source: sitemapXml(allPages) })
       this.emitFile({ type: 'asset', fileName: 'llms.txt', source: llmsTxt(allPages) })
+      this.emitFile({ type: 'asset', fileName: 'llms-full.txt', source: llmsFullTxt(pages) })
+      this.emitFile({ type: 'asset', fileName: 'indexnow.json', source: indexNowJson(allPages) })
 
       // Served by nginx's error_page for unknown paths. Kept out of `pages` so
       // it never reaches the sitemap or llms.txt, and marked noindex, because a
@@ -192,7 +369,7 @@ export default function seoPlugin() {
         type: 'asset',
         fileName: '404.html',
         source: substituteAnalyticsEnv(
-          renderPage(notFoundPage(), relatedFor(pages[0], pages), { cta: false }),
+          renderPage(notFoundPage(), relatedFor(pages[0], pages), { cta: false, built }),
           env
         ),
       })

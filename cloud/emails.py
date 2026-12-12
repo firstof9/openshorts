@@ -4,6 +4,7 @@ If SMTP isn't configured (local dev), messages are printed to the server log so
 the magic-link flow and alerts still work without a real mailbox.
 """
 import asyncio
+import html as _html
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -90,19 +91,41 @@ GITHUB_REPO_URL = "https://github.com/mutonby/openshorts"
 async def send_clips_ready_email(email: str, job_title: str, clip_count: int,
                                  dashboard_url: str):
     """Job-completion notice: lets the user close the tab during processing."""
-    title = (job_title or "Your video").strip()
+    # The title comes from the video (and its model-written metadata): text,
+    # never markup.
+    plain = " ".join((job_title or "Your video").split())[:200] or "Your video"
+    title = _html.escape(plain)
     html = f"""
       <div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto">
         <h2>Your clips are ready 🎬</h2>
         <p><strong>{title}</strong> produced {clip_count} viral-ready
-           clip{'s' if clip_count != 1 else ''}. They're waiting in your dashboard.</p>
+           clip{'s' if clip_count != 1 else ''}. They're waiting in the History tab
+           of your dashboard: sign in with this email address to see them.</p>
         <p><a href="{dashboard_url}" style="display:inline-block;background:#111;color:#fff;
            padding:12px 20px;border-radius:8px;text-decoration:none">View my clips</a></p>
         <p style="color:#666;font-size:13px">Enjoying OpenShorts? A
            <a href="{GITHUB_REPO_URL}" style="color:#666">star on GitHub</a> helps a lot ⭐</p>
       </div>
     """
-    await send_email(email, f"Your clips are ready — {title}", html)
+    await send_email(email, f"Your clips are ready — {plain}", html)
+
+
+async def send_queue_expired_email(email: str, dashboard_url: str):
+    """Job notice: a free video waited out a jammed queue and was not clipped."""
+    html = f"""
+      <div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto">
+        <h2>We could not get to your video in time</h2>
+        <p>The free queue was far busier than usual and your video waited too
+           long, so we stopped it instead of keeping you waiting. Sorry about
+           that. <strong>No minutes were used.</strong></p>
+        <p>Send it again whenever you like: while the queue is busy, the
+           newest free videos go first.</p>
+        <p><a href="{dashboard_url}" style="display:inline-block;background:#111;color:#fff;
+           padding:12px 20px;border-radius:8px;text-decoration:none">Send it again</a></p>
+        <p style="color:#666;font-size:13px">Paid plans skip the free queue.</p>
+      </div>
+    """
+    await send_email(email, "Your video was not clipped: send it again", html)
 
 
 async def send_autopilot_clips_email(email: str, video_title: str, clip_count: int,
@@ -308,15 +331,58 @@ async def send_winback_email(user_id, email: str, promo_code: str = "",
     return await send_commercial_email(user_id, email, subject, html)
 
 
+async def send_paid_idle_email(user_id, email: str, minutes: int, period_end,
+                               ending: bool = False) -> bool:
+    """A paying plan with nothing processed this period, days into it."""
+    app = f"{settings.frontend_url}/#app"
+    autopilot = f"{settings.frontend_url}/#app?tab=autopilot"
+    until = f"{period_end:%B} {period_end.day}"
+    tail = (f"Your plan ends on {until}, so they are yours until then."
+            if ending else f"They reset on {until} and don't carry over.")
+    html = f"""
+      <div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto">
+        <h2>Your {minutes} minutes are waiting</h2>
+        <p>You haven't clipped anything this month yet. {tail}</p>
+        <p>Paste a YouTube link (a podcast, a stream, a talk) and you get
+           ready-to-post vertical clips, no watermark.</p>
+        {_cta(app, "Clip a video")}
+        <p><strong>No time to do it by hand?</strong> Turn on Autopilot: pick
+           your channel once and every new video you publish is clipped for
+           you automatically.</p>
+        <p><a href="{autopilot}">Set up Autopilot</a></p>
+      </div>
+    """
+    return await send_commercial_email(user_id, email, f"Your {minutes} minutes are waiting", html)
+
+
+async def send_comeback_email(user_id, email: str, free_minutes: int) -> bool:
+    """A few days after a subscription ended: the free plan is still there."""
+    app = f"{settings.frontend_url}/#app"
+    html = f"""
+      <div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto">
+        <h2>You still have {free_minutes} free minutes every month</h2>
+        <p>Your plan has ended, but your account hasn't: {free_minutes} minutes
+           of video a month stay free, on the same GPU, no card needed.</p>
+        <p>Got a new video? Paste the link and get your clips.</p>
+        {_cta(app, "Clip a video")}
+        <p style="color:#666;font-size:13px">Free clips carry a watermark and
+           last 7 days. When you need more, plans are on the same page.</p>
+      </div>
+    """
+    return await send_commercial_email(
+        user_id, email, f"Your {free_minutes} free minutes are back", html)
+
+
 async def send_checkout_recovery_email(user_id, email: str, recovery_url: str,
-                                       amount_label: str = "") -> bool:
+                                       cart_label: str = "") -> bool:
     """A Stripe Checkout expired unpaid. ``recovery_url`` reopens the same cart
-    (valid 30 days, Stripe's ``after_expiration.recovery``)."""
-    what = f"your OpenShorts plan ({amount_label})" if amount_label else "your OpenShorts plan"
+    (valid 30 days, Stripe's ``after_expiration.recovery``). ``cart_label`` is
+    ``lifecycle.cart_label``: "the Starter plan ($12.00)", "60 extra minutes"."""
+    what = cart_label or "your OpenShorts plan"
     html = f"""
       <div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto">
         <h2>You didn't finish checking out</h2>
-        <p>You started upgrading to {what} but the payment wasn't completed.
+        <p>You started checking out {what} but the payment wasn't completed.
            Your cart is saved: one click takes you back to it.</p>
         {_cta(recovery_url, "Finish checkout")}
         <p style="color:#666;font-size:13px">Card declined? PayPal and other

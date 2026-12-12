@@ -55,7 +55,7 @@ def calls(monkeypatch):
         order.append("probe")
         return order_probe_result[0]
 
-    async def _reserve(request, url, input_path, job_id, max_minutes=None):
+    async def _reserve(request, url, input_path, job_id, max_minutes=None, **_kw):
         order.append("reserve")
         request.state.reserved_minutes = 12
         return 7, 1, "res-1", "starter", None
@@ -299,6 +299,18 @@ def test_video_page_escapes_everything(monkeypatch):
     assert '<html lang="en">' in body
 
 
+@pytest.mark.parametrize("path", ["/gallery", "/video/v1"])
+def test_ugc_pages_are_noindex(monkeypatch, path):
+    meta = {"video_id": "v1", "title": "t", "caption": "c", "duration": 30,
+            "cost_estimate": {"total": 1.0}}
+    monkeypatch.setattr(app_module, "list_video_gallery", lambda n: [meta])
+    resp = _client_call("get", path)
+    assert resp.status_code == 200
+    assert resp.headers["x-robots-tag"] == "noindex, follow"
+    assert '<meta name="robots" content="noindex,follow">' in resp.text
+    assert "index, follow" not in resp.text
+
+
 # --------------------------------------------------------------------------- #
 # main.cap_source_duration(safety=True): the whole-video cap
 # --------------------------------------------------------------------------- #
@@ -334,3 +346,37 @@ class TestSafetyCap:
         main, path = source
         main.cap_source_duration(path, 2.2, safety=True)   # 132 s + 30 s tolerance
         assert self._seconds(path) >= 149
+
+
+def test_render_requests_are_bounded_and_scoped(monkeypatch):
+    """The render service trusts its caller: it writes under OUTPUT_DIR/<jobId>
+    and loads videoUrl in a headless browser."""
+    import uuid as _uuid
+    from fastapi import HTTPException as _HTTPException
+    import app as _app
+
+    jid = str(_uuid.uuid4())
+    ok = {"jobId": jid, "clipIndex": 0, "props": {
+        "videoUrl": f"/videos/{jid}/clip.mp4", "durationInFrames": 900,
+        "fps": 30, "width": 1080, "height": 1920}}
+
+    async def _owner_ok(request, record):
+        return None
+    monkeypatch.setattr(_app, "BILLING_ENABLED", True)
+    monkeypatch.setattr(_app, "_assert_job_owner", _owner_ok)
+    monkeypatch.setitem(_app.jobs, jid, {"user_id": "u1"})
+    import asyncio as _asyncio
+    _asyncio.run(_app._check_render_body(None, ok))
+
+    def bad(**over):
+        body = {**ok, "props": {**ok["props"]}}
+        for k, v in over.items():
+            (body if k == "jobId" else body["props"])[k] = v
+        with pytest.raises(_HTTPException):
+            _asyncio.run(_app._check_render_body(None, body))
+
+    bad(jobId="../../etc")
+    bad(videoUrl="http://169.254.169.254/latest/meta-data")
+    bad(videoUrl=f"/videos/{_uuid.uuid4()}/clip.mp4")
+    bad(durationInFrames=10**9)
+    bad(width=100000)

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Sparkles, Zap, Globe, FileVideo, Subtitles, Youtube, Instagram, Shield, Github, ArrowRight, Check, ChevronDown, Monitor, Cpu, Languages, Type, Upload, Scissors, Link2, Bot } from 'lucide-react';
 import PricingSection from './components/PricingSection';
+import SiteNav from './components/SiteNav';
 import { useAuth } from './contexts/AuthContext';
 import './landing.css';
 
@@ -248,10 +249,140 @@ const FAQItem = ({ question, answer, isOpen, onClick }) => (
   </div>
 );
 
+// Internal links to the per-platform pages. The same links, in the same order,
+// are in seo/landing-fallback.js so they exist in the static HTML too.
+const LINK = 'text-ink2 underline underline-offset-2 hover:text-ink transition-colors';
+
+// The hero names where the user's own long video lives. TikTok is a place
+// the clips go to, so its page is linked from PLATFORMS and the footer.
+const WORKS_WITH = [
+  ['/platforms/youtube', 'youtube'],
+  ['/platforms/twitch', 'twitch'],
+  ['/platforms/kick', 'kick'],
+  ['/podcast-to-shorts', 'podcasts'],
+];
+
+const PLATFORMS = [
+  {
+    icon: Youtube,
+    title: 'YouTube clips',
+    text: 'Paste a YouTube link and get vertical clips back, Shorts for your own channel, or the whole video turned into 9:16 pieces.',
+    links: [['/platforms/youtube', 'YouTube clip maker'], ['/platforms/youtube-shorts', 'YouTube Shorts maker'], ['/youtube-to-shorts-converter', 'YouTube to Shorts converter']],
+  },
+  {
+    icon: Instagram,
+    title: 'TikTok & Reels',
+    text: 'The same clips, captioned and with a hook, sent to TikTok and Instagram Reels from the dashboard.',
+    links: [['/platforms/tiktok', 'TikTok clip maker'], ['/platforms/instagram-reels', 'AI reel generator']],
+  },
+  {
+    icon: Monitor,
+    title: 'Streams',
+    text: 'Hours-long Twitch and Kick VODs clipped in parts, with the facecam kept and quiet gameplay still handled.',
+    links: [['/platforms/twitch', 'Twitch clip maker'], ['/platforms/kick', 'Kick clip maker'], ['/gta-5-clips', 'GTA 5 clips'], ['/gta-6-clips', 'GTA 6 clips'], ['/wow-forever-clips', 'WoW Forever clips']],
+  },
+  {
+    icon: FileVideo,
+    title: 'Podcasts & talks',
+    text: 'Both podcast hosts kept in frame, only the sermon clipped out of a service, and a speaker who walks the stage tracked.',
+    links: [['/podcast-to-shorts', 'Podcast clip maker'], ['/use-cases/sermons', 'Sermon clip maker'], ['/auto-reframe', 'Auto reframe']],
+  },
+];
+
+const SWITCHING = [
+  ['/alternatives/opus-clip', 'vs opus clip'],
+  ['/alternatives/klap', 'vs klap'],
+  ['/alternatives/vizard', 'vs vizard'],
+  ['/alternatives/submagic', 'vs submagic'],
+  ['/free-ai-clipping-tools-compared', 'free plans compared'],
+  ['/alternatives', 'all alternatives'],
+];
+
+// A landing section anchor (#pricing, #features…), not an app route (#app,
+// #/pricing, #legal…).
+const NOT_SECTIONS = new Set(['app', 'landing', 'legal']);
+const sectionId = (hash) => {
+  const m = /^#([a-z][\w-]*)$/i.exec(hash || '');
+  return m && !NOT_SECTIONS.has(m[1]) ? m[1] : null;
+};
+
+// Arriving on /#pricing (the nav's "pricing" from every static page): the
+// browser jumps to the anchor in the static fallback, then React replaces the
+// fallback and the jump is lost. The pricing section also renders only once
+// /api/config says billing is on. So scroll once the section exists, keep it
+// aligned for a moment while late content above settles, and give up after a
+// few seconds or as soon as the visitor scrolls on their own.
+function useScrollToHashSection() {
+  React.useEffect(() => {
+    const id = sectionId(window.location.hash);
+    if (!id) return undefined;
+    let stopped = false;
+    let foundAt = 0;
+    let timer;
+    const start = Date.now();
+    const stop = () => { stopped = true; };
+    const events = ['wheel', 'touchstart', 'keydown', 'mousedown'];
+    events.forEach((e) => window.addEventListener(e, stop, { passive: true }));
+    const tick = () => {
+      if (stopped) return;
+      const el = document.getElementById(id);
+      if (el) {
+        const margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
+        if (Math.abs(el.getBoundingClientRect().top - margin) > 4) el.scrollIntoView({ block: 'start' });
+        if (!foundAt) foundAt = Date.now();
+        if (Date.now() - foundAt > 1500) return;
+      } else if (Date.now() - start > 6000) {
+        return;
+      }
+      timer = setTimeout(tick, 100);
+    };
+    tick();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      events.forEach((e) => window.removeEventListener(e, stop));
+    };
+  }, []);
+}
+
+// A click on a link to a section of this page (the nav's /#pricing, the
+// in-page #pricing buttons) scrolls smoothly instead of jumping, and closes
+// the mobile menu or the open dropdown it came from.
+function useSmoothSectionLinks() {
+  React.useEffect(() => {
+    const onClick = (e) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a || (a.target && a.target !== '_self')) return;
+      let url;
+      try { url = new URL(a.getAttribute('href'), window.location.href); } catch { return; }
+      if (url.origin !== window.location.origin || url.pathname !== window.location.pathname) return;
+      const id = sectionId(url.hash);
+      const el = id && document.getElementById(id);
+      if (!el) return;
+      e.preventDefault();
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+      if (window.location.hash !== url.hash) window.history.pushState(null, '', url.hash);
+      document.querySelectorAll('.osn-toggle').forEach((t) => { t.checked = false; });
+      document.querySelectorAll('[data-osn-dd][open]').forEach((d) => { d.open = false; });
+    };
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
+  }, []);
+}
+
 export default function Landing({ onLaunchApp }) {
+  useScrollToHashSection();
+  useSmoothSectionLinks();
   const { billingEnabled } = useAuth();
   const [openFaq, setOpenFaq] = React.useState(null);
-  const [heroUrl, setHeroUrl] = React.useState('');
+  // Start from whatever was typed into the static paste box of the crawler
+  // fallback (seo/landing-fallback.js) before this component mounted: the
+  // fallback DOM is still in #root while the first render runs.
+  const [heroUrl, setHeroUrl] = React.useState(() => {
+    try { return document.getElementById('seo-hero-url')?.value || ''; } catch { return ''; }
+  });
   const [heroDemo, setHeroDemo] = React.useState(0);
   const [cropDemo, setCropDemo] = React.useState(0);
   // Floating CTA: shown once the hero's own input has scrolled away, hidden
@@ -358,12 +489,28 @@ export default function Landing({ onLaunchApp }) {
 
   const faqs = [
     {
-      question: "Is OpenShorts really free? What's the catch?",
-      answer: "There is no catch, but there are two different things on offer. (1) Self-hosted is 100% free and open source: you run it with Docker on your own machine, bring your own API keys, and there are no watermarks, no usage limits and no subscription. What it costs you is hardware and time. On a typical CPU an 8-minute video takes 5 to 8 minutes to process, and you need your own Google Gemini key (required, free tier is 1,500 requests/day), plus ElevenLabs for dubbing and fal.ai for AI Shorts if you want those. (2) Hosted at openshorts.app is the same software with the running costs covered: our NVIDIA GPU clips that same 8-minute video in about 50 seconds, the Gemini key is included so there is nothing to create or paste, auto-posting to TikTok, Instagram and YouTube is already wired up, and your clips are stored and re-openable from any browser. Its free plan clips your first video whole up to 60 minutes, then 20 minutes a month, with a watermark and no credit card; paid plans start at $12/mo for 100 minutes without watermark. So: free if you are happy to run it yourself, paid if you would rather it just ran fast. For reference, Opus Clip starts at $15/month and bills a credit per minute of source video."
+      question: "Is OpenShorts really free?",
+      answer: "Self-hosting is free under the MIT licence, with no watermark and no cap; OpenShorts Cloud has a free plan (your first video up to 60 minutes, then 20 minutes a month, watermarked) and paid plans from $12/month. There is no catch, but there are two different things on offer. (1) Self-hosted is 100% free and open source: you run it with Docker on your own machine, bring your own API keys, and there are no watermarks, no usage limits and no subscription. What it costs you is hardware and time. On a typical CPU an 8-minute video takes 5 to 8 minutes to process, and you need your own Google Gemini key (required, free tier is 1,500 requests/day), plus ElevenLabs for dubbing and fal.ai for AI Shorts if you want those. (2) Hosted at openshorts.app is the same software with the running costs covered: our NVIDIA GPU clips that same 8-minute video in about 50 seconds, the Gemini key is included so there is nothing to create or paste, paid plans post every clip to TikTok, Instagram, YouTube, Facebook, LinkedIn, Threads and Bluesky for you and Autopilot clips each new video on your channel on its own, and your clips are stored and re-openable from any browser. Its free plan clips your first video whole up to 60 minutes, then 20 minutes a month, with a watermark and no credit card; paid plans start at $12/mo for 100 minutes without watermark. So: free if you are happy to run it yourself, paid if you would rather it just ran fast. For reference, Opus Clip starts at $15/month and bills a credit per minute of source video."
+    },
+    {
+      question: "Do the clips have a watermark?",
+      answer: "Only on the free Cloud plan. Clips made on the free plan of OpenShorts Cloud carry a small watermark; every paid plan, from $12/month, has none, and upgrading removes the mark from the clips you already made. The self-hosted edition, free under MIT, never adds one."
+    },
+    {
+      question: "Do I need a credit card to start?",
+      answer: "No. The free plan of OpenShorts Cloud needs no credit card: your first video is clipped free up to 60 minutes, then you get 20 free minutes every month, with a watermark. You only add a card if you choose a paid plan, from $12/month."
+    },
+    {
+      question: "How many clips do I get from one video?",
+      answer: "From 3 for a short video to 6 to 12 for half an hour, and more for a longer one: at least one clip for every five minutes, up to 60 per video. Each is 15 to 60 seconds long. The AI scores every moment of the video and keeps the ones that hold up as standalone clips, so the number depends on the source, not on a fixed quota."
+    },
+    {
+      question: "Can I clip someone else's YouTube video?",
+      answer: "Only if you own it or have the rights or permission to use it. Before a video is processed, OpenShorts asks you to confirm you own the content or have the rights to it, and you are responsible for what you submit. Fair use depends on the country and on how the clip is used, so it is never guaranteed; reuploading someone else's video without permission is copyright infringement, and platforms remove it and strike the account. Clip your own videos, channels you manage, or footage you have licensed."
     },
     {
       question: "What is OpenShorts and how does it work?",
-      answer: "OpenShorts is a free, open source AI clip generator that transforms your long-form videos — podcasts, webinars, livestreams, vlogs, interviews — into viral-ready short clips in 9:16 vertical format. It uses a multi-step AI pipeline: faster-whisper for transcription with word-level timestamps, PySceneDetect for scene boundary detection, and Google Gemini 3.1 Flash-Lite AI for identifying the most engaging viral moments. According to HubSpot's 2025 State of Marketing report, short-form video delivers the highest ROI of any content format, and repurposing long-form content into shorts increases total reach by up to 300%."
+      answer: "OpenShorts is an open source AI clip generator (free to self-host under MIT, Cloud plans from $12/month) that transforms your long-form videos — podcasts, webinars, livestreams, vlogs, interviews — into viral-ready short clips in 9:16 vertical format. It uses a multi-step AI pipeline: faster-whisper for transcription with word-level timestamps, PySceneDetect for scene boundary detection, and Google Gemini 3.1 Flash-Lite AI for identifying the most engaging viral moments. According to HubSpot's 2025 State of Marketing report, short-form video delivers the highest ROI of any content format, and repurposing long-form content into shorts increases total reach by up to 300%."
     },
     {
       question: "How does OpenShorts compare to Opus Clip?",
@@ -379,7 +526,7 @@ export default function Landing({ onLaunchApp }) {
     },
     {
       question: "What is the AI UGC Video Generator?",
-      answer: "OpenShorts includes an AI UGC (User Generated Content) video creator that generates marketing videos with AI actors for any product or business. You describe your product or paste a website URL — the AI writes a viral script, generates a realistic AI actor with lip-synced voiceover, adds b-roll visuals, TikTok-style subtitles, and hook text overlays. The result is a ready-to-post vertical video for TikTok, Instagram Reels, or YouTube Shorts. Two cost modes: Low Cost (~$0.65/video using Hailuo + VEED Lipsync) and Premium (~$2/video using Kling Avatar v2)."
+      answer: "OpenShorts includes an AI UGC (User Generated Content) video creator that generates marketing videos with AI actors for any product or business. You describe your product or paste a website URL — the AI writes a viral script, generates a realistic AI actor with lip-synced voiceover, adds b-roll visuals and TikTok-style subtitles, with the hook spoken in the first seconds. The result is a ready-to-post vertical video for TikTok, Instagram Reels, or YouTube Shorts. Two cost modes: Low Cost (~$0.65/video using Hailuo + VEED Lipsync) and Premium (~$2/video using Kling Avatar v2)."
     },
     {
       question: "Can I use the AI UGC Video Generator for any type of business?",
@@ -407,7 +554,7 @@ export default function Landing({ onLaunchApp }) {
     },
     {
       question: "Can I automate OpenShorts from Claude, ChatGPT or n8n?",
-      answer: "Yes. OpenShorts has a native MCP server at mcp.openshorts.app/mcp plus a REST API with per-user keys and completion webhooks, so an AI agent can run the whole flow: submit a video URL, wait for processing, list the clips and publish them to TikTok, Instagram or YouTube. This is where the hosted service shines: an agent needs an endpoint that is always on, and the hosted one is, with the API key created in your account page in one click. The self-hosted edition serves the same /mcp endpoint, but only while your own machine is running. There is also a zero-dependency CLI (pip install openshorts) and an importable n8n workflow. Full guide at openshorts.app/mcp."
+      answer: "Yes. OpenShorts has a native MCP server at mcp.openshorts.app/mcp plus a REST API with per-user keys and completion webhooks, so an AI agent can run the whole flow: submit a video URL, wait for processing, list the clips and publish them to TikTok, Instagram, YouTube, Facebook, LinkedIn, Threads or Bluesky. This is where the hosted service shines: an agent needs an endpoint that is always on, and the hosted one is, with the API key created in your account page in one click. The self-hosted edition serves the same /mcp endpoint, but only while your own machine is running. There is also a zero-dependency CLI (pip install openshorts) and an importable n8n workflow. Full guide at openshorts.app/mcp."
     },
     {
       question: "What are the system requirements to run OpenShorts?",
@@ -421,42 +568,8 @@ export default function Landing({ onLaunchApp }) {
 
   return (
     <div className="min-h-screen bg-paper text-ink2 overflow-x-clip">
-      {/* Navigation — N9 edge-aligned minimal */}
-      <nav className="fixed top-0 w-full z-50 bg-paper border-b border-rule">
-        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
-          <a href="/" className="flex items-center gap-2.5 font-display text-xl lowercase text-ink tracking-tight">
-            <img src="/logo-openshorts.png" alt="OpenShorts logo" className="w-7 h-7" width="28" height="28" />
-            <span>openshorts</span>
-          </a>
-          <div className="hidden md:flex items-center gap-7 text-sm lowercase text-muted">
-            <a href="#features" className="hover:text-ink transition-colors">Features</a>
-            <a href="#how-it-works" className="hover:text-ink transition-colors">How It Works</a>
-            {billingEnabled && <a href="#pricing" className="hover:text-ink transition-colors">Pricing</a>}
-            <a href="#comparison" className="hover:text-ink transition-colors">Comparison</a>
-            <a href="#faq" className="hover:text-ink transition-colors">FAQ</a>
-            <a href="/tools" className="hover:text-ink transition-colors">Free tools</a>
-          </div>
-          <div className="flex items-center gap-3">
-            {billingEnabled && (
-              <a href="#pricing" className="md:hidden text-sm lowercase text-muted hover:text-ink transition-colors">
-                Pricing
-              </a>
-            )}
-            <a
-              href="https://github.com/mutonby/openshorts"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hidden sm:flex items-center gap-2 text-sm lowercase text-muted hover:text-ink transition-colors"
-            >
-              <Github size={16} />
-              <span>GitHub</span>
-            </a>
-            <button onClick={onLaunchApp} className="btn-primary px-5 py-2 whitespace-nowrap">
-              Launch App
-            </button>
-          </div>
-        </div>
-      </nav>
+      {/* Navigation: the shared site nav (seo/nav.js), same items as every page */}
+      <SiteNav className="fixed top-0 w-full z-50" />
 
       {/* Hero — Marquee Hero: blueprint grid, content left, apparatus right */}
       <section className="hero-blueprint relative overflow-clip border-b border-rule pt-32 pb-20 px-6">
@@ -465,7 +578,8 @@ export default function Landing({ onLaunchApp }) {
             <p className="eyebrow mb-6">00 · Free AI Clip Generator · Open Source</p>
 
             <h1 className="hero-h1 mb-6">
-              <span className="block">long video in.</span>
+              <span className="block">free ai clip maker:</span>{' '}
+              <span className="block">long video in,</span>{' '}
               <span className="block"><em>viral shorts</em> out.</span>
             </h1>
 
@@ -521,6 +635,16 @@ export default function Landing({ onLaunchApp }) {
                 self-host free on github →
               </a>
             </p>
+
+            <p className="mt-4 text-sm text-muted lowercase">
+              paste a link to your video on{' '}
+              {WORKS_WITH.map(([href, label], i) => (
+                <React.Fragment key={href}>
+                  {i > 0 && ' · '}
+                  <a href={href} className={LINK}>{label}</a>
+                </React.Fragment>
+              ))}
+            </p>
           </div>
 
           {/* Apparatus — instrument bezel holding a real 9:16 clip */}
@@ -556,10 +680,10 @@ export default function Landing({ onLaunchApp }) {
       <section className="border-b border-rule">
         <div className="max-w-6xl mx-auto px-6 py-12 grid grid-cols-2 md:grid-cols-4 gap-y-8 md:divide-x divide-rule text-center">
           {[
-            ['20,000+', 'accounts created'],
-            ['13,800+', 'videos clipped'],
-            ['3,100+', 'hours of video processed'],
-            ['6.1k', 'github stars'],
+            ['238,000+', 'accounts created'],
+            ['86,500+', 'videos clipped'],
+            ['23,900+', 'hours of video processed'],
+            ['9.9k', 'github stars'],
           ].map(([n, label]) => (
             <div key={label} className="px-4">
               <div className="font-display text-4xl md:text-5xl text-ink tabular-nums">{n}</div>
@@ -569,10 +693,37 @@ export default function Landing({ onLaunchApp }) {
         </div>
       </section>
 
+      {/* By platform: one described card per source/destination, linking the
+          per-platform pages. */}
+      <section id="platforms" className="py-20 px-6">
+        <div className="max-w-6xl mx-auto">
+          <SectionHeader eyebrow="Platforms" title="Made for every platform: YouTube, TikTok, streams and podcasts">
+            One clip generator, tuned to where the video comes from and where the clips are going.
+          </SectionHeader>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {PLATFORMS.map((p) => (
+              <div key={p.title} className="card p-6 flex flex-col">
+                <p.icon size={18} className="text-brass mb-4" />
+                <h3 className="font-display text-xl lowercase text-ink mb-2">{p.title}</h3>
+                <p className="text-muted text-sm leading-relaxed mb-4">{p.text}</p>
+                <ul className="mt-auto space-y-1.5 text-sm lowercase">
+                  {p.links.map(([href, label]) => (
+                    <li key={href}><a href={href} className={LINK}>{label} →</a></li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+          <p className="mt-8 text-sm lowercase">
+            <a href="/platforms" className={LINK}>every platform and its specs →</a>
+          </p>
+        </div>
+      </section>
+
       {/* Features Section */}
       <section id="features" className="py-20 px-6 border-t border-rule">
         <div className="max-w-6xl mx-auto">
-          <SectionHeader eyebrow="01 · Features" title="everything it does, on real clips">
+          <SectionHeader eyebrow="01 · Features" title="AI clip generator that finds the moments worth posting">
             Screens from the app and clips it made. Pick a feature, or let it play.
           </SectionHeader>
           <FeatureShowcase />
@@ -683,7 +834,7 @@ export default function Landing({ onLaunchApp }) {
       {/* How It Works Section */}
       <section id="how-it-works" className="py-20 px-6 border-t border-rule">
         <div className="max-w-4xl mx-auto">
-          <SectionHeader eyebrow="04 · Pipeline" title="How It Works">
+          <SectionHeader eyebrow="04 · Pipeline" title="How to turn a long video into Shorts with AI (5 steps)">
             From long-form video to viral-ready clips in 5 automated steps.
           </SectionHeader>
           <div className="space-y-8">
@@ -746,8 +897,9 @@ export default function Landing({ onLaunchApp }) {
       {billingEnabled && (
         <section id="pricing" className="py-20 px-6 border-t border-rule">
           <div className="max-w-6xl mx-auto">
-            <SectionHeader eyebrow="06 · Pricing" title="Simple, transparent pricing">
+            <SectionHeader eyebrow="06 · Pricing" title="Free plan vs paid: what you actually get">
               Your first video is free, up to 60 minutes. Then 20 free minutes a month — no credit card. Cancel anytime.
+              {' '}Want a free AI clipping tool (no watermark)? Self-host it free under MIT, with no watermark and no cap, or go paid from $12/month on Cloud.
             </SectionHeader>
             <PricingSection onRequireLogin={() => { window.location.hash = '#/pricing'; }} />
           </div>
@@ -757,8 +909,8 @@ export default function Landing({ onLaunchApp }) {
       {/* Comparison Table */}
       <section id="comparison" className="py-20 px-6 border-t border-rule">
         <div className="max-w-4xl mx-auto">
-          <SectionHeader eyebrow="07 · Comparison" title="Free Clip Generator vs Paid Alternatives">
-            Hosted OpenShorts starts at $12/mo, or self-host it free. Opus Clip starts at $15/month, Kapwing at $24/month.
+          <SectionHeader eyebrow="07 · Comparison" title="OpenShorts vs Opus Clip, Klap and Vizard">
+            Hosted OpenShorts starts at $12/mo billed monthly, or self-host it free. Opus Clip starts at $15/month, Klap at $14.50 and Vizard at $14.50 a month on yearly billing, Kapwing at $24/month.
           </SectionHeader>
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -767,13 +919,14 @@ export default function Landing({ onLaunchApp }) {
                   <th className="py-3 px-4 text-left text-sm text-muted font-medium">Feature</th>
                   <th className="py-3 px-4 text-center text-sm font-medium">
                     <span className="text-brass">OpenShorts</span>
+                    <span className="block text-xs text-muted font-normal">self-hosted / Cloud</span>
                   </th>
                   <th className="py-3 px-4 text-center text-sm text-muted font-medium">Opus Clip</th>
                   <th className="py-3 px-4 text-center text-sm text-muted font-medium">Kapwing</th>
                 </tr>
               </thead>
               <tbody>
-                <ComparisonRow feature="Price" openshorts={<span className="text-ok font-medium">$0 Free</span>} opusclip={xIcon} kapwing={xIcon} />
+                <ComparisonRow feature="Price" openshorts={<span className="text-ok font-medium">$0 / from $12/mo</span>} opusclip={xIcon} kapwing={xIcon} />
                 <ComparisonRow feature="AI Viral Moment Detection" openshorts={checkIcon} opusclip={checkMuted} kapwing={checkMuted} />
                 <ComparisonRow feature="Smart Vertical Cropping" openshorts={checkIcon} opusclip={checkMuted} kapwing={checkMuted} />
                 <ComparisonRow feature="Auto Subtitles" openshorts={checkIcon} opusclip={checkMuted} kapwing={checkMuted} />
@@ -781,15 +934,28 @@ export default function Landing({ onLaunchApp }) {
                 <ComparisonRow feature="AI Video Effects" openshorts={checkIcon} opusclip={<span className="text-muted text-sm">No</span>} kapwing={checkMuted} />
                 <ComparisonRow feature="Hook Text Overlays" openshorts={checkIcon} opusclip={checkMuted} kapwing={checkMuted} />
                 <ComparisonRow feature="Self-Hosted / Privacy" openshorts={checkIcon} opusclip={<span className="text-muted text-sm">Cloud only</span>} kapwing={<span className="text-muted text-sm">Cloud only</span>} />
-                <ComparisonRow feature="No Watermark" openshorts={checkIcon} opusclip={<span className="text-muted text-sm">Free tier only</span>} kapwing={<span className="text-muted text-sm">Paid</span>} />
+                <ComparisonRow feature="No Watermark" openshorts={<span className="text-ok text-sm">Self-hosted &amp; paid</span>} opusclip={<span className="text-muted text-sm">Free tier only</span>} kapwing={<span className="text-muted text-sm">Paid</span>} />
                 <ComparisonRow feature="Open Source" openshorts={checkIcon} opusclip={<span className="text-muted text-sm">No</span>} kapwing={<span className="text-muted text-sm">No</span>} />
                 <ComparisonRow feature="AI YouTube Thumbnail Generator" openshorts={checkIcon} opusclip={<span className="text-muted text-sm">No</span>} kapwing={<span className="text-muted text-sm">Paid</span>} />
                 <ComparisonRow feature="AI Title & Description Generator" openshorts={checkIcon} opusclip={<span className="text-muted text-sm">Limited</span>} kapwing={<span className="text-muted text-sm">Paid</span>} />
                 <ComparisonRow feature="AI UGC Video Generator" openshorts={checkIcon} opusclip={<span className="text-muted text-sm">No</span>} kapwing={<span className="text-muted text-sm">No</span>} />
                 <ComparisonRow feature="AI Actors with Lip-Sync" openshorts={checkIcon} opusclip={<span className="text-muted text-sm">No</span>} kapwing={<span className="text-muted text-sm">No</span>} />
-                <ComparisonRow feature="Usage Limits" openshorts={<span className="text-ok text-sm">Unlimited</span>} opusclip={<span className="text-muted text-sm">Per plan</span>} kapwing={<span className="text-muted text-sm">Per plan</span>} />
+                <ComparisonRow feature="Usage Limits" openshorts={<span className="text-ok text-sm">Unlimited self-hosted</span>} opusclip={<span className="text-muted text-sm">Per plan</span>} kapwing={<span className="text-muted text-sm">Per plan</span>} />
               </tbody>
             </table>
+          </div>
+          <div className="mt-10">
+            <h3 className="font-display text-xl lowercase text-ink mb-4">switching from another tool?</h3>
+            <p className="text-muted max-w-2xl leading-relaxed mb-4">
+              Leaving Opus Clip? The <a href="/alternatives/opus-clip" className="underline underline-offset-2 hover:text-ink">Opus Clip alternative</a> page compares the two plan by plan, with the free self-hosted route.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {SWITCHING.map(([href, label]) => (
+                <a key={href} href={href} className="px-4 py-1.5 rounded-full border border-rule text-sm lowercase text-muted hover:text-ink hover:border-brass transition-colors">
+                  {label}
+                </a>
+              ))}
+            </div>
           </div>
         </div>
       </section>
@@ -869,7 +1035,7 @@ export default function Landing({ onLaunchApp }) {
       {/* FAQ Section */}
       <section id="faq" className="py-20 px-6 border-t border-rule">
         <div className="max-w-3xl mx-auto">
-          <SectionHeader eyebrow="10 · FAQ" title="Frequently Asked Questions">
+          <SectionHeader eyebrow="10 · FAQ" title="FAQ: free AI clipping, watermarks and limits">
             Everything you need to know about OpenShorts, from setup to features.
           </SectionHeader>
           <div className="divide-y divide-rule border-y border-rule">
@@ -893,10 +1059,10 @@ export default function Landing({ onLaunchApp }) {
         <div className="max-w-5xl mx-auto">
           <details className="group">
             <summary className="list-none cursor-pointer flex items-center justify-between gap-6 [&::-webkit-details-marker]:hidden">
-              <span>
+              <div>
                 <span className="eyebrow block mb-3">11 · Self-Hosting</span>
-                <span className="font-display text-2xl md:text-3xl lowercase text-ink">running it yourself? the api keys and the stack</span>
-              </span>
+                <h2 className="font-display text-2xl md:text-3xl lowercase text-ink">Open source: run the same pipeline on your own hardware</h2>
+              </div>
               <ChevronDown size={22} className="text-muted shrink-0 transition-transform group-open:rotate-180" />
             </summary>
             {/* API Keys Section */}
@@ -1049,26 +1215,37 @@ export default function Landing({ onLaunchApp }) {
             <a href="/youtube-transcript-generator" className="hover:text-ink transition-colors">youtube transcript generator</a>
             <a href="/youtube-tag-generator" className="hover:text-ink transition-colors">youtube tag generator</a>
             <a href="/video-aspect-ratio-converter" className="hover:text-ink transition-colors">video to 9:16 converter</a>
-            <a href="/auto-clip" className="hover:text-ink transition-colors">auto clip</a>
+            <a href="/platforms/youtube#autopilot" className="hover:text-ink transition-colors">auto clip</a>
             <a href="/youtube-automation" className="hover:text-ink transition-colors">youtube automation</a>
-            <a href="/free-ai-clip-generator-no-watermark" className="hover:text-ink transition-colors">no watermark</a>
-            <a href="/open-source-video-clipper" className="hover:text-ink transition-colors">open source video clipper</a>
+            <a href="/platforms" className="hover:text-ink transition-colors">all platforms</a>
+            <a href="/use-cases" className="hover:text-ink transition-colors">use cases</a>
+            <a href="/how-to" className="hover:text-ink transition-colors">guides</a>
+            <a href="/platforms/youtube"className="hover:text-ink transition-colors">youtube clip maker</a>
+            <a href="/platforms/youtube-shorts" className="hover:text-ink transition-colors">youtube shorts maker</a>
+            <a href="/platforms/tiktok" className="hover:text-ink transition-colors">tiktok clip maker</a>
+            <a href="/platforms/instagram-reels" className="hover:text-ink transition-colors">ai reel generator</a>
+            <a href="/platforms/twitch" className="hover:text-ink transition-colors">twitch clip maker</a>
+            <a href="/platforms/kick" className="hover:text-ink transition-colors">kick clip maker</a>
+            <a href="/auto-reframe" className="hover:text-ink transition-colors">auto reframe</a>
+            <a href="/use-cases/sermons" className="hover:text-ink transition-colors">sermon clip maker</a>
+            <a href="/how-to/clip-a-youtube-video" className="hover:text-ink transition-colors">how to clip a youtube video</a>
+            <a href="/pricing" className="hover:text-ink transition-colors">pricing</a>
+            <a href="/self-hosted-ai-clip-maker#open-source-video-clipper" className="hover:text-ink transition-colors">open source video clipper</a>
+            <a href="/self-hosted-ai-clip-maker" className="hover:text-ink transition-colors">self-hosted ai clip maker</a>
             <a href="/podcast-to-shorts" className="hover:text-ink transition-colors">podcast clips</a>
             <a href="/youtube-to-shorts-converter" className="hover:text-ink transition-colors">youtube to shorts</a>
             <a href="/how-openshorts-works" className="hover:text-ink transition-colors">how it works</a>
             <a href="/alternatives" className="hover:text-ink transition-colors">alternatives</a>
+            <a href="/free-ai-clipping-tools-compared" className="hover:text-ink transition-colors">free ai clipping tools compared</a>
             <a href="/alternativas" className="hover:text-ink transition-colors">alternativas</a>
             <a href="/alternatives/opus-clip" className="hover:text-ink transition-colors">vs opus clip</a>
             <a href="/opus-clip-pricing" className="hover:text-ink transition-colors">opus clip pricing</a>
-            <a href="/opus-clip-free-alternative" className="hover:text-ink transition-colors">free opus clip alternative</a>
             <a href="/opus-ai" className="hover:text-ink transition-colors">opus ai</a>
-            <a href="/opus-pro" className="hover:text-ink transition-colors">opus pro</a>
             <a href="/vizard-ai" className="hover:text-ink transition-colors">vizard ai</a>
-            <a href="/vizard-ai-video-to-text" className="hover:text-ink transition-colors">vizard ai video to text</a>
             <a href="/alternatives/vidyo-ai" className="hover:text-ink transition-colors">vidyo ai (quso)</a>
             <a href="/alternatives/2short" className="hover:text-ink transition-colors">2short ai</a>
             <a href="/alternatives/sendshort" className="hover:text-ink transition-colors">sendshort</a>
-            <a href="/submagic-reviews" className="hover:text-ink transition-colors">submagic review</a>
+            <a href="/alternatives/submagic" className="hover:text-ink transition-colors">submagic review</a>
             <a href="/mcp" className="hover:text-ink transition-colors">mcp server & api</a>
             <a href="/automate-shorts-api" className="hover:text-ink transition-colors">automate shorts</a>
             <a href="/n8n-youtube-shorts-automation" className="hover:text-ink transition-colors">n8n workflow</a>

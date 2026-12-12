@@ -15,6 +15,7 @@ Pipeline:
 import os
 import re
 import json
+import llm_route  # LLM_ROUTE_TEXT: optional xAI for the text-only JSON calls
 import time
 import subprocess
 
@@ -150,7 +151,16 @@ Be thorough. Use REAL data from your search results, not made-up information."""
 
 
 def scrape_website(url: str) -> dict:
-    """Scrape a SaaS website to extract key content for analysis."""
+    """Scrape a SaaS website to extract key content for analysis.
+
+    Only public addresses resolve while it runs (ssrf_guard): the per-hop
+    checks below look the host up once, the connection looks it up again."""
+    import ssrf_guard
+    with ssrf_guard.guarded():
+        return _scrape_website(url)
+
+
+def _scrape_website(url: str) -> dict:
     from bs4 import BeautifulSoup
     from security_utils import assert_public_url
 
@@ -354,11 +364,13 @@ Return a JSON object:
 IMPORTANT: Use REAL pain points from user reviews when available. Real frustrations make the best UGC content.
 Include 5-8 pain points, 4-6 emotional hooks, and 4+ viral angles."""
 
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=[prompt],
-        config=types.GenerateContentConfig(response_mime_type="application/json"),
-    )
+    response = llm_route.respond(
+        "text", prompt,
+        lambda: client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=[prompt],
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
+        ))
 
     raw = response.text
     if not raw:
